@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -81,9 +82,18 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+DEV_LOG = os.environ.get("OVERSEE_DEV") == "1"
+
+
 @app.middleware("http")
 async def headers(request: Request, call_next):
+    started = time.perf_counter()
     response = await call_next(request)
+    if DEV_LOG and request.url.path.startswith("/api") and request.method != "HEAD":
+        # `npm run dev`: one line per API call, so the terminal shows the server working live.
+        ms = (time.perf_counter() - started) * 1000
+        query = f"?{request.url.query}" if request.url.query else ""
+        print(f"{time.strftime('%H:%M:%S')}  {response.status_code}  {request.method:<6} {request.url.path}{query}  {ms:.0f} ms", flush=True)
     for k, v in SECURITY_HEADERS.items():
         response.headers.setdefault(k, v)
     if request.url.path.startswith("/api") and "cache-control" not in response.headers:
