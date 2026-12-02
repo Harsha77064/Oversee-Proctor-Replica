@@ -70,7 +70,9 @@ class Config:
     root: Path = ROOT
     production: bool = production
     port: int = _int("PORT", 3000 if production else 3001)
-    host: str = env.get("HOST") or "0.0.0.0"
+    # Development listens on this PC only (the web app on :5173 forwards to it);
+    # production listens on every interface so Caddy can reach it.
+    host: str = env.get("HOST") or ("0.0.0.0" if production else "127.0.0.1")
     data_dir: Path = (ROOT / (env.get("DATA_DIR") or "data")).resolve()
     dist_dir: Path = ROOT / "dist"
     # Public URL used in invitation links, e.g. https://exams.example.com

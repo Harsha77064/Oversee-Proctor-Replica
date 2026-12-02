@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -62,8 +63,13 @@ async def _sweeper() -> None:
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
-    host = "localhost" if config.host == "0.0.0.0" else config.host
-    print(f"Oversee server listening on http://{host}:{config.port}")
+    if os.environ.get("OVERSEE_DEV") == "1":
+        # `npm run dev`: people open the web app's link; the API is internal, so don't print a link to it.
+        print(f"Oversee API ready (internal, port {config.port}). Open the web app link.")
+        print("  API testing page: http://localhost:5173/api/docs")
+    else:
+        host = "localhost" if config.host in ("0.0.0.0", "127.0.0.1") else config.host
+        print(f"Oversee server listening on http://{host}:{config.port}")
     print(f"  data directory: {config.data_dir}")
     print(f"  email invitations: {'on' if email_enabled() else 'off (set SMTP_* to enable)'}")
     print(f"  TURN relay: {'on' if config.ice.turn else 'off (set TURN_URLS to enable)'}", flush=True)
@@ -89,6 +95,11 @@ async def headers(request: Request, call_next):
 async def http_error(request: Request, err: HttpError):
     return error_reply(request, err)
 
+
+if not config.production:
+    from .apidocs import add_api_docs
+
+    add_api_docs(app)  # API testing page at /api/docs (development only)
 
 app.include_router(api, prefix="/api")
 app.add_api_websocket_route("/signal", signal_endpoint)
