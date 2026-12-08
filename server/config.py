@@ -84,6 +84,8 @@ class Config:
     max_recording_mb: int = _int("MAX_RECORDING_MB", 1024)
     # Seconds after an exam's end time before it is closed automatically (lets last answers arrive).
     exam_end_grace_seconds: int = _int("EXAM_END_GRACE_SECONDS", 30)
+    # Code required to create the first admin. Empty = a random one is made at start-up and printed in the log.
+    setup_code: str = env.get("SETUP_CODE", "")
     smtp: Smtp = field(default_factory=Smtp)
     ice: Ice = field(default_factory=Ice)
 

@@ -81,13 +81,14 @@ def test_live_session_relay_and_logging(base_url, admin):
                 assert joined["info"]["phase"] == "system-check"
                 peer = joined["id"]
 
-                # Integrity event -> relayed to staff and written to the audit log; unknown types become Normal.
-                await cws.send(json.dumps({"type": "to-admins", "payload": {"kind": "event", "type": "Warning", "event": "Switched tabs"}}))
+                # Integrity event code -> relayed to staff and written to the audit log, in the server's words.
+                await cws.send(json.dumps({"type": "to-admins", "payload": {"kind": "event", "code": "tab_hidden"}}))
                 ev = await recv_until(staff, lambda m: m["type"] == "relay" and m["payload"].get("kind") == "event")
-                assert ev["from"] == peer and ev["payload"] == {"kind": "event", "type": "Warning", "event": "Switched tabs", "autoFlagged": False}
-                await cws.send(json.dumps({"type": "to-admins", "payload": {"kind": "event", "type": "Bogus", "event": "Odd"}}))
+                assert ev["from"] == peer and ev["payload"] == {
+                    "kind": "event", "type": "Warning", "event": "Switched tab or minimised the exam window", "autoFlagged": False}
+                await cws.send(json.dumps({"type": "to-admins", "payload": {"kind": "event", "code": "multiple_faces", "detail": 3}}))
                 ev = await recv_until(staff, lambda m: m["type"] == "relay" and m["payload"].get("kind") == "event")
-                assert ev["payload"]["type"] == "Normal"
+                assert ev["payload"]["event"] == "Multiple faces detected (3 people on camera)"
 
                 # Candidates may only send WebRTC answers/ICE to staff: an "offer" is dropped.
                 await cws.send(json.dumps({"type": "relay", "to": welcome["id"], "payload": {"kind": "offer", "sdp": "x"}}))
@@ -111,9 +112,10 @@ def test_live_session_relay_and_logging(base_url, admin):
     asyncio.run(run())
     data = admin.get("/api/data", params={"only": "candidates,auditLogs"}).json()
     me = next(c for c in data["candidates"] if c["id"] == cid)
-    assert me["warnings"] == 2, "candidate warning + proctor warning"
+    assert me["warnings"] == 3, "two candidate warnings + proctor warning"
     events = [l["event"] for l in data["auditLogs"] if l["candidateId"] == cid]
-    for expected in ("Joined live proctoring session", "Switched tabs", "Proctor warning: Eyes on screen", "Left the live session"):
+    for expected in ("Joined live proctoring session", "Switched tab or minimised the exam window",
+                     "Proctor warning: Eyes on screen", "Left the live session"):
         assert expected in events, expected
 
 
@@ -136,3 +138,43 @@ def test_revoking_invite_ends_live_session(base_url, admin):
                 pass
 
     asyncio.run(run())
+
+
+def test_candidate_cannot_forge_or_flood_events(base_url, admin):
+    """A candidate's browser may only report known event codes, within limits, and cannot fake its IP."""
+    cand, cid, _ = signed_in_candidate(base_url, admin, "Fiona Forger")
+    cand_cookie = f"ov_cand={cand.cookies.get('ov_cand')}"
+
+    async def run():
+        async with connect(ws_url(base_url), additional_headers={"Origin": base_url, "Cookie": cand_cookie,
+                                                                 "X-Forwarded-For": "6.6.6.6"}, open_timeout=5) as cws:
+            await recv_until(cws, lambda m: m["type"] == "welcome")
+            send = lambda payload: cws.send(json.dumps({"type": "to-admins", "payload": {"kind": "event", **payload}}))
+            # Own wording, Validation type, spreadsheet formula, unknown code, bad details: all ignored.
+            await send({"type": "Validation", "event": "ID verified by proctor"})
+            await send({"code": "=HYPERLINK(\"https://evil.example\",\"x\")"})
+            await send({"code": "shortcut_blocked", "detail": "=1+1"})
+            await send({"code": "multiple_faces", "detail": 9999})
+            # Flood: one code repeated (only the first counts), then every code, twice, 3 s apart.
+            for _ in range(50):
+                await send({"code": "window_blur"})
+            codes = ["copy_blocked", "cut_blocked", "paste_blocked", "right_click_blocked", "print_screen", "camera_off",
+                     "camera_dark", "face_missing", "face_back", "fullscreen_exit", "tab_hidden", "face_check_unavailable",
+                     "warning_acknowledged", "system_check_passed"]
+            for code in codes * 3:
+                await send({"code": code})
+            await asyncio.sleep(3.2)
+            for code in codes:
+                await send({"code": code})
+            await asyncio.sleep(1)
+
+    asyncio.run(run())
+    logs = [l for l in admin.get("/api/data", params={"only": "auditLogs"}).json()["auditLogs"] if l["candidateId"] == cid]
+    reported = [l for l in logs if l["actor"] == "Candidate's browser"]
+    texts = [l["event"] for l in reported]
+    assert "ID verified by proctor" not in texts and not any(t.startswith("=") or "1+1" in t or "9999" in t for t in texts)
+    assert all(l["type"] in ("Normal", "Warning") for l in reported), "browsers never log Validation events"
+    assert texts.count("Exam window lost focus") == 1, "repeats within 3 s are ignored"
+    assert texts.count("Copy attempt blocked") == 2, "the same event is accepted again after 3 s"
+    assert len(reported) == 20, f"at most 20 events a minute per connection, got {len(reported)}"
+    assert not any(l["ip"] == "6.6.6.6" for l in logs), "X-Forwarded-For is ignored without a trusted proxy"

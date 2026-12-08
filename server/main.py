@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
-from .api import HttpError, api, error_reply, update_exam_schedule
+from .api import HttpError, api, error_reply, setup_code, update_exam_schedule, user_count
 from .auth import purge_expired_sessions
 from .config import config
 from .mailer import email_enabled
@@ -74,6 +74,8 @@ async def lifespan(_app: FastAPI):
     print(f"  data directory: {config.data_dir}")
     print(f"  email invitations: {'on' if email_enabled() else 'off (set SMTP_* to enable)'}")
     print(f"  TURN relay: {'on' if config.ice.turn else 'off (set TURN_URLS to enable)'}", flush=True)
+    if user_count() == 0:
+        print(f"  First-time setup code: {setup_code()}  (enter it on the Set up Oversee page)", flush=True)
     task = asyncio.create_task(_sweeper())
     yield
     task.cancel()

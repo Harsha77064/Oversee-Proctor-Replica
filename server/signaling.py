@@ -10,6 +10,7 @@ never trusted from the browser.
 
   client -> server  { type: 'relay', to, payload }       staff <-> candidate only
   client -> server  { type: 'to-admins', payload }       candidate -> every staff member
+                                                         (integrity events: { kind: 'event', code, detail? }, see CANDIDATE_EVENTS)
   server -> client  { type: 'welcome', id } / { type: 'peers', peers } / { type: 'peer-joined' | 'peer-left', ... }
   server -> staff   { type: 'data-changed', collections } after API writes
 """
@@ -20,6 +21,7 @@ import itertools
 import json
 import math
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,10 +32,39 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from . import db
 from .auth import candidate_from_cookies, parse_cookie_header, staff_from_cookies
 from .jsutil import dumps, js_number, js_string, truthy
+from .netutil import client_ip
 from .services import finish_attempt, get_attempt_by_invite, record_proctor_event, touch_candidate
 
 MAX_MESSAGE_BYTES = 128 * 1024  # enforced by uvicorn's ws_max_size (see __main__.py)
 FLOOD_BUDGET = 300  # messages per 10 seconds
+
+# Integrity events a candidate's browser may report. The browser sends only a code; the type and the
+# wording come from here, so a candidate cannot write their own text (fake "verified" entries,
+# spreadsheet formulas) or mark anything as a Validation. They are logged as reported by the browser.
+CANDIDATE_REPORTER = "Candidate's browser"
+CANDIDATE_EVENTS: dict[str, tuple[str, str]] = {
+    "system_check_passed": ("Normal", "Passed the system check (camera, microphone, connection)"),
+    "warning_acknowledged": ("Normal", "Acknowledged proctor warning"),
+    "tab_hidden": ("Warning", "Switched tab or minimised the exam window"),
+    "window_blur": ("Warning", "Exam window lost focus"),
+    "fullscreen_exit": ("Warning", "Exited full screen"),
+    "copy_blocked": ("Warning", "Copy attempt blocked"),
+    "cut_blocked": ("Warning", "Cut attempt blocked"),
+    "paste_blocked": ("Warning", "Paste attempt blocked"),
+    "right_click_blocked": ("Warning", "Right-click attempt blocked"),
+    "shortcut_blocked": ("Warning", "Blocked shortcut {detail}"),
+    "print_screen": ("Warning", "Screenshot key pressed"),
+    "camera_off": ("Warning", "Camera was turned off or disconnected"),
+    "camera_dark": ("Warning", "Camera covered or image too dark"),
+    "face_missing": ("Warning", "Face not visible to the camera"),
+    "face_back": ("Normal", "Face visible again"),
+    "multiple_faces": ("Warning", "Multiple faces detected ({detail} people on camera)"),
+    "face_check_unavailable": ("Normal", "Face detection could not start on this device"),
+}
+SHORTCUTS = {f"{mod}+{key}" for mod in ("Ctrl", "Cmd") for key in "CVXPSU"}
+EVENTS_PER_MINUTE = 20      # per candidate connection
+REPEAT_GAP_SECONDS = 3      # the same event again within this time is ignored
+EVENTS_PER_ATTEMPT = 200    # browser-reported events kept per candidate per exam
 _CLOSE = object()
 
 
@@ -46,6 +77,8 @@ class Client:
     ctx: dict | None = None
     ip: str = ""
     outbox: asyncio.Queue = field(default_factory=asyncio.Queue)
+    event_times: deque = field(default_factory=deque)   # when this connection last reported events
+    last_event: dict = field(default_factory=dict)      # event code -> time it was last reported
 
 
 clients: dict[str, Client] = {}
@@ -69,9 +102,35 @@ def is_candidate_online(candidate_id: str) -> bool:
     return any(c.ctx["candidate_id"] == candidate_id for _, c in _candidates())
 
 
-def notify_staff(collections: list[str]) -> None:
+_pending_changes: set[str] = set()
+_flush_scheduled = False
+NOTIFY_DELAY = 0.5  # seconds; bursts of changes become one "data-changed" message
+
+
+def _flush_changes() -> None:
+    global _flush_scheduled
+    _flush_scheduled = False
+    if not _pending_changes:
+        return
+    collections = sorted(_pending_changes)
+    _pending_changes.clear()
     for _, c in _staff():
-        _send(c, {"type": "data-changed", "collections": list(collections)})
+        _send(c, {"type": "data-changed", "collections": collections})
+
+
+def notify_staff(collections: list[str]) -> None:
+    """Tells staff screens which data changed. Changes are grouped for half a second, so a burst of
+    events makes each screen reload once instead of hundreds of times."""
+    global _flush_scheduled
+    _pending_changes.update(collections)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # not inside the server (e.g. a maintenance command)
+        _flush_changes()
+        return
+    if not _flush_scheduled:
+        _flush_scheduled = True
+        loop.call_later(NOTIFY_DELAY, _flush_changes)
 
 
 def _close_later(client: Client, code: int, reason: str, delay: float) -> None:
@@ -148,8 +207,7 @@ async def signal_endpoint(ws: WebSocket) -> None:
     await ws.accept()
 
     client_id = f"p{next(_seq)}"
-    forwarded = ws.headers.get("x-forwarded-for", "")
-    ip = (forwarded or (ws.client.host if ws.client else "")).split(",")[0].strip()
+    ip = client_ip(ws.client.host if ws.client else "", ws.headers)
 
     if user:
         client = Client(ws=ws, role="staff", user=user, info={"name": user["name"], "role": user["role"]})
@@ -249,11 +307,12 @@ def _handle_candidate(client_id: str, me: Client, msg: dict) -> None:
         return
     kind = p.get("kind")
     if kind == "event":
-        type_ = p.get("type") if p.get("type") in ("Normal", "Warning", "Validation") else "Normal"
-        event = (js_string(p.get("event")) if truthy(p.get("event")) else "")[:160]
-        if not event:
+        reported = _accept_candidate_event(me, p)
+        if not reported:
             return
-        result = record_proctor_event(candidate_id=me.ctx["candidate_id"], exam_id=me.ctx["exam_id"], type=type_, event=event, ip=me.ip)
+        type_, event = reported
+        result = record_proctor_event(candidate_id=me.ctx["candidate_id"], exam_id=me.ctx["exam_id"], type=type_,
+                                      event=event, actor=CANDIDATE_REPORTER, ip=me.ip)
         for _, s in _staff():
             _send(s, {"type": "relay", "from": client_id,
                       "payload": {"kind": "event", "type": type_, "event": event, "autoFlagged": result["autoFlagged"]}})
@@ -270,6 +329,46 @@ def _handle_candidate(client_id: str, me: Client, msg: dict) -> None:
             _send(s, {"type": "relay", "from": client_id, "payload": {"kind": "phase", "phase": me.info["phase"]}})
         if me.info["phase"] != "system-check":
             notify_staff(["results", "auditLogs", "candidates"])
+
+
+def _event_text(code: str, detail: Any) -> str | None:
+    template = CANDIDATE_EVENTS[code][1]
+    if "{detail}" not in template:
+        return template
+    if code == "shortcut_blocked":
+        return template.format(detail=detail) if detail in SHORTCUTS else None
+    if code == "multiple_faces":
+        n = js_number(detail)
+        return template.format(detail=int(n)) if n == n and n.is_integer() and 2 <= n <= 20 else None
+    return None
+
+
+def _accept_candidate_event(me: Client, p: dict) -> tuple[str, str] | None:
+    """(type, text) for a known event code within the limits, otherwise None (the event is ignored)."""
+    code = p.get("code")
+    if not isinstance(code, str) or code not in CANDIDATE_EVENTS:
+        return None
+    text = _event_text(code, p.get("detail"))
+    if text is None:
+        return None
+    now = time.monotonic()
+    if now - me.last_event.get(code, -1e9) < REPEAT_GAP_SECONDS:
+        return None
+    while me.event_times and now - me.event_times[0] >= 60:
+        me.event_times.popleft()
+    if len(me.event_times) >= EVENTS_PER_MINUTE:
+        return None
+    me.event_times.append(now)
+    me.last_event[code] = now
+    kept = db.one("SELECT COUNT(*) AS n FROM audit_logs WHERE candidate_id = ? AND exam_id IS ? AND actor = ?",
+                  me.ctx["candidate_id"], me.ctx["exam_id"], CANDIDATE_REPORTER)["n"]
+    if kept >= EVENTS_PER_ATTEMPT:
+        if kept == EVENTS_PER_ATTEMPT:  # say so once, then stay quiet
+            db.audit(candidate_id=me.ctx["candidate_id"], type="Warning", exam_id=me.ctx["exam_id"], actor=CANDIDATE_REPORTER,
+                     event=f"Browser sent more than {EVENTS_PER_ATTEMPT} events; further events are not recorded", ip=me.ip)
+            notify_staff(["auditLogs"])
+        return None
+    return CANDIDATE_EVENTS[code][0], text
 
 
 def _handle_staff(client_id: str, me: Client, msg: dict) -> None:

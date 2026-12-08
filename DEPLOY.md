@@ -84,9 +84,17 @@ tokens → Fine-grained, read-only access to this repository), not your GitHub p
 docker compose up -d --build
 ```
 
-The first start takes a few minutes. Then open `https://your-domain`. You'll see
-**Set up Oversee**: create your organization and the first admin account. Leave
-"Load demo data" unticked for real use.
+The first start takes a few minutes. Then get the **setup code** from the log:
+
+```bash
+docker compose logs app | grep "setup code"
+```
+
+Open `https://your-domain`. You'll see **Set up Oversee**: enter the setup code, then create
+your organization and the first admin account. Leave "Load demo data" unticked for real use.
+Without the code nobody else can claim your fresh server. (To choose the code yourself, set
+`SETUP_CODE=` in `.env`; or skip the page and run
+`docker compose exec app python -m server.cli create-admin --name "You" --email you@x.com --password '...'`.)
 
 ## 6. Run your first exam
 

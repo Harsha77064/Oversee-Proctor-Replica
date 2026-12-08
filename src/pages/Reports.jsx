@@ -3,22 +3,13 @@ import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, CartesianGrid, PieChart, Pie, Cell,
 } from 'recharts';
 import { useStore, byId } from '../context/StoreContext.jsx';
-import { DEPARTMENTS } from '../data/mockData.js';
+import { DEPARTMENTS } from '../data/departments.js';
+import { downloadCsv } from '../utils/csv.js';
 import { Download, ShieldAlert } from 'lucide-react';
 import { PageHeader, Person, CountPill, Empty } from '../components/UI.jsx';
 
 const C = { blue: '#5b5bf0', green: '#10b981', red: '#ef4444', amber: '#f59e0b', purple: '#8b5cf6', gray: '#94a3b8' };
 const TT = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' };
-
-function download(name, rows) {
-  const csv = rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 export default function Reports() {
   const { results, exams, candidates, auditLogs } = useStore();
@@ -90,7 +81,7 @@ export default function Reports() {
         <button
           className="btn"
           onClick={() =>
-            download('exam-report.csv', [
+            downloadCsv('exam-report.csv', [
               ['Exam ID', 'Exam', 'Attempts', 'Passed', 'Failed', 'Average', 'Highest', 'Lowest'],
               ...examReport.map((e) => [e.id, e.name, e.attempts, e.Pass, e.Fail, e.avg, e.high, e.low]),
             ])
@@ -101,7 +92,7 @@ export default function Reports() {
         <button
           className="btn"
           onClick={() =>
-            download('candidate-report.csv', [
+            downloadCsv('candidate-report.csv', [
               ['Candidate ID', 'Name', 'Department', 'Status', 'Exams Taken', 'Average Score', 'Warnings', 'Cheating Flags'],
               ...candidates.map((c) => {
                 const rs = results.filter((r) => r.candidateId === c.id);
