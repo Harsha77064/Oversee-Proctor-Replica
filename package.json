@@ -4,8 +4,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n api,web -c magenta,cyan \"python -m server --reload\" \"vite\"",
-    "dev:lan": "concurrently -k -n api,web -c magenta,cyan \"python -m server --reload\" \"cross-env OVERSEE_HTTPS=1 vite --host\"",
+    "dev": "concurrently -k -n api,web -c magenta,cyan \"cross-env OVERSEE_DEV=1 python -m server --reload\" \"vite\"",
+    "dev:lan": "concurrently -k -n api,web -c magenta,cyan \"cross-env OVERSEE_DEV=1 python -m server --reload\" \"cross-env OVERSEE_HTTPS=1 vite --host\"",
     "build": "vite build",
     "start": "python -m server",
     "cli": "python -m server.cli",

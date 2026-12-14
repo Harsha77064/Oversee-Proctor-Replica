@@ -30,6 +30,7 @@ from .jsutil import (
     UNDEFINED, date_ms, dumps, get, iso, is_integer, js_length, js_number, js_round,
     js_string, loads, now_ms, parse_date, truthy,
 )
+from .netutil import client_ip
 from .mailer import (
     MODES as MAIL_MODES, SECURITY as MAIL_SECURITY, MailError, clear_outbox, email_enabled, email_mode,
     env_configured, list_outbox, mail_config, public_mail_config, save_mail_config, send_invite_email,
@@ -171,12 +172,7 @@ def iso_date(v: Any, label: str) -> str:
 # ---------------------------------------------------------------- request helpers
 def ip_of(request: Request) -> str:
     """req.ip: with TRUST_PROXY, the address the (single) reverse proxy saw."""
-    peer = request.client.host if request.client else ""
-    if config.trust_proxy:
-        forwarded = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
-        if forwarded:
-            return forwarded[-1]
-    return peer
+    return client_ip(request.client.host if request.client else "", request.headers)
 
 
 def base_url(request: Request) -> str:
@@ -321,6 +317,18 @@ async def setup_status(request: Request):
 
 
 _setup_limit = Limiter(10, 60)
+_SETUP_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+_generated_setup_code = "-".join("".join(secrets.choice(_SETUP_ALPHABET) for _ in range(4)) for _ in range(3))
+
+
+def setup_code() -> str:
+    """The code needed to create the first admin: SETUP_CODE from .env, or one made at start-up.
+    Without it, whoever reached a fresh server first could make themselves admin."""
+    return config.setup_code or _generated_setup_code
+
+
+def _norm_setup_code(v: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (v if isinstance(v, str) else "").upper())
 
 
 @route("/setup", "POST")
@@ -329,6 +337,10 @@ async def setup(request: Request):
     b = body_of(request)
     if user_count() > 0:
         raise HttpError(409, "Setup is already complete. Sign in instead.")
+    if not hmac.compare_digest(_norm_setup_code(get(b, "setupCode")).encode(), _norm_setup_code(setup_code()).encode()):
+        db.audit(type="Warning", event="Wrong setup code entered on the Set up Oversee page", ip=ip_of(request))
+        raise HttpError(403, "The setup code is not correct. It is printed in the server log when the server starts "
+                             "(on the server, run: docker compose logs app).")
     name = str_(get(b, "name"), "Your name", max=100)
     mail = email_(get(b, "email"))
     problem = password_problem(get(b, "password"))

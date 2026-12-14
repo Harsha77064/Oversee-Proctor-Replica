@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useStore, timeAgo, byId, fmtDateTime } from '../context/StoreContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { DEPARTMENTS } from '../data/mockData.js';
+import { DEPARTMENTS } from '../data/departments.js';
 import {
   PageHeader, StatCard, Badge, Modal, Field, Empty, Person, Avatar, SearchInput, CountPill,
 } from '../components/UI.jsx';

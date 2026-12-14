@@ -105,7 +105,8 @@ export default function CandidatePortal() {
     sigRef.current?.close();
   }, []);
 
-  const report = useCallback((type, event) => sigRef.current?.toAdmins({ kind: 'event', type, event }), []);
+  // Integrity events are sent as codes; the server decides the wording and type (see CANDIDATE_EVENTS in server/signaling.py).
+  const report = useCallback((code, detail) => sigRef.current?.toAdmins({ kind: 'event', code, detail }), []);
   const announcePhase = useCallback(() => sigRef.current?.toAdmins({ kind: 'phase' }), []);
 
   const endWith = useCallback(
@@ -244,7 +245,7 @@ export default function CandidatePortal() {
               setMe(data);
               setPhase('exam');
               announcePhase();
-              report('Validation', 'System check passed (camera, microphone, connection)');
+              report('system_check_passed');
             }}
           />
         )}
@@ -316,7 +317,7 @@ export default function CandidatePortal() {
               <button
                 className="btn primary"
                 onClick={() => {
-                  report('Normal', 'Acknowledged proctor warning');
+                  report('warning_acknowledged');
                   setWarning(null);
                 }}
               >
@@ -642,29 +643,29 @@ function SystemCheck({ me, sigStatus, onStream, onStart, onRefresh, onSwitch }) 
 function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenChange }) {
   useEffect(() => {
     const last = {};
-    const once = (key, type, text, gap = 4000) => {
+    const once = (key, code, detail, gap = 4000) => {
       const t = Date.now();
       if (last[key] && t - last[key] < gap) return;
       last[key] = t;
-      report(type, text);
+      report(code, detail);
     };
-    const onVisibility = () => document.hidden && once('tab', 'Warning', 'Switched tab or minimised the exam window');
-    const onBlur = () => !document.hidden && once('blur', 'Warning', 'Exam window lost focus');
+    const onVisibility = () => document.hidden && once('tab', 'tab_hidden');
+    const onBlur = () => !document.hidden && once('blur', 'window_blur');
     const onFs = () => {
       const fs = !!document.fullscreenElement;
       onFullscreenChange(fs);
-      if (!fs) once('fs', 'Warning', 'Exited full screen');
+      if (!fs) once('fs', 'fullscreen_exit');
     };
     const block = (e) => {
       if (!lockdown) return;
       e.preventDefault();
-      once('clip', 'Warning', e.type === 'contextmenu' ? 'Right-click attempt blocked' : `${e.type[0].toUpperCase()}${e.type.slice(1)} attempt blocked`);
+      once('clip', e.type === 'contextmenu' ? 'right_click_blocked' : `${e.type}_blocked`);
     };
     const onKey = (e) => {
-      if (e.key === 'PrintScreen') once('print', 'Warning', 'Screenshot key pressed');
+      if (e.key === 'PrintScreen') once('print', 'print_screen');
       if (lockdown && (e.ctrlKey || e.metaKey) && ['c', 'v', 'x', 'p', 's', 'u'].includes(e.key.toLowerCase())) {
         e.preventDefault();
-        once('keys', 'Warning', `Blocked shortcut ${e.ctrlKey ? 'Ctrl' : 'Cmd'}+${e.key.toUpperCase()}`);
+        once('keys', 'shortcut_blocked', `${e.ctrlKey ? 'Ctrl' : 'Cmd'}+${e.key.toUpperCase()}`);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -676,7 +677,7 @@ function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenCh
 
     // Camera health: track ended, or the image goes almost black (covered lens).
     const video = stream?.getVideoTracks()[0];
-    const onEnded = () => report('Warning', 'Camera was turned off or disconnected');
+    const onEnded = () => report('camera_off');
     video?.addEventListener('ended', onEnded);
     const probe = document.createElement('video');
     probe.muted = true;
@@ -698,7 +699,7 @@ function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenCh
       darkCount = sum / (px.length / 4) < 16 ? darkCount + 1 : 0;
       if (darkCount >= 3 && !darkReported) {
         darkReported = true;
-        report('Warning', 'Camera covered or image too dark');
+        report('camera_dark');
       } else if (darkCount === 0) darkReported = false;
     }, 1500);
 
@@ -729,11 +730,11 @@ function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenCh
                 missingSince ??= now;
                 if (!missingReported && now - missingSince >= 5000) {
                   missingReported = true;
-                  report('Warning', 'Face not visible to the camera');
+                  report('face_missing');
                 }
               }
             } else {
-              if (missingReported) report('Normal', 'Face visible again');
+              if (missingReported) report('face_back');
               missingSince = null;
               missingReported = false;
             }
@@ -741,7 +742,7 @@ function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenCh
               multiSince ??= now;
               if (!multiReported && now - multiSince >= 3000) {
                 multiReported = true;
-                report('Warning', `Multiple faces detected (${n} people on camera)`);
+                report('multiple_faces', n);
               }
             } else {
               multiSince = null;
@@ -749,7 +750,7 @@ function useProctoring({ stream, report, lockdown, faceDetection, onFullscreenCh
             }
           }, 1000);
         },
-        () => !disposed && report('Normal', 'Face detection could not start on this device'),
+        () => !disposed && report('face_check_unavailable'),
       );
     }
 

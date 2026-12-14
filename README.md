@@ -31,8 +31,9 @@ npm run dev
 You don't need to activate the virtual environment: the server switches to `.venv`
 automatically. To run only the server: `python -m server --reload`.
 
-Open http://localhost:5173. The first visit shows **Set up Oversee**: create your
-organization and admin account (tick "Load demo data" to try it with sample data).
+Open http://localhost:5173. The first visit shows **Set up Oversee**: enter the setup code
+printed in the terminal (`First-time setup code: ...`), then create your organization and
+admin account (tick "Load demo data" to try it with sample data).
 
 `npm run dev` starts two processes: the Python API + proctoring server on port 3001 and the
 Vite dev server on 5173 (which forwards `/api` and `/signal` to the server). Data is

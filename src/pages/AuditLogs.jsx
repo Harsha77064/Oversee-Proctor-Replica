@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useStore, byId, fmtDateTime, timeAgo } from '../context/StoreContext.jsx';
 import { ScrollText, Info, AlertTriangle, ShieldCheck, Download, Users, ListTree, UserCog, Cpu } from 'lucide-react';
 import { PageHeader, Badge, Empty, Tabs, StatCard, Person, SearchInput, CountPill } from '../components/UI.jsx';
+import { downloadCsv } from '../utils/csv.js';
 
 export default function AuditLogs() {
   const { auditLogs, candidates, exams } = useStore();
@@ -35,22 +36,14 @@ export default function AuditLogs() {
   );
   const summaryRows = summary.filter((s) => `${s.candidate.name} ${s.candidate.id}`.toLowerCase().includes(q));
 
-  const exportCsv = () => {
-    const header = 'Log ID,Timestamp,Candidate ID,Candidate,Done by,Type,Event,Exam,IP\n';
-    const body = events
-      .map((l) =>
-        [l.id, l.timestamp, l.candidateId, candidateName(l), l.actor || (l.candidateId ? '' : 'System'), l.type, l.event, byId(exams, l.examId)?.title || '', l.ip]
-          .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      )
-      .join('\n');
-    const url = URL.createObjectURL(new Blob([header + body], { type: 'text/csv' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'audit-logs.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const exportCsv = () =>
+    downloadCsv('audit-logs.csv', [
+      ['Log ID', 'Timestamp', 'Candidate ID', 'Candidate', 'Done by', 'Type', 'Event', 'Exam', 'IP'],
+      ...events.map((l) => [
+        l.id, l.timestamp, l.candidateId, candidateName(l), l.actor || (l.candidateId ? '' : 'System'), l.type, l.event,
+        byId(exams, l.examId)?.title || '', l.ip,
+      ]),
+    ]);
 
   return (
     <>
